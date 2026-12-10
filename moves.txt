@@ -1,0 +1,16 @@
+# Chess game - shared over git. One move per line, oldest first.
+# Lines starting with # and blank lines are ignored.
+#
+# Format: PIECE + FROM square + "-" + PIECE + TO square
+#   PA2-PA3      pawn from A2 to A3
+#   NG1-NF3      knight from G1 to F3
+#   QD1-QH5      queen from D1 to H5
+#   O-O          castling short (also KE1-KG1), O-O-O castling long (also KE1-KC1)
+#   PA7-PA8=Q    pawn promotes to a queen (use N, B or R for another piece)
+#
+# Pieces: P pawn, N knight, B bishop, R rook, Q queen, K king.
+# The app only accepts fully legal moves and stops at the first illegal one,
+# telling you the line number. It never edits this file.
+
+# White moves first. Add your move below, then commit and push.
+
