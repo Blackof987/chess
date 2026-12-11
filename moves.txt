@@ -16,3 +16,4 @@
 # White moves first. Add your move below, then commit and push.
 
 PF2-PF4
+NG8-NF6
