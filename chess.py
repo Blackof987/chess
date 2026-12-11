@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Terminal chess viewer: renders and validates a game stored in a moves file.
 
-Usage: ./chess.py [--file PATH] [--ascii] [--no-color]
+Usage: ./chess.py [--file PATH] [--ascii] [--no-color] [--debug]
 """
 
 from __future__ import annotations
@@ -499,40 +499,90 @@ def parse_args(argv):
     parser.add_argument("-f", "--file", default="moves.txt", help="moves file to load (default: moves.txt)")
     parser.add_argument("--ascii", action="store_true", help="draw pieces as letters instead of Unicode symbols")
     parser.add_argument("--no-color", action="store_true", help="disable colored squares")
+    parser.add_argument("--debug", action="store_true", help="explain why colours are on or off")
     return parser.parse_args(argv)
 
 
-def enable_windows_ansi():
+ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+PROBE_WIDTH = 16
+
+
+def console_colour_support():
+    """Reports whether colour codes really render on this console, with a reason otherwise."""
     if os.name != "nt":
-        return True
+        return True, ""
     try:
         import ctypes
-        import ctypes.wintypes
+
+        class Coord(ctypes.Structure):
+            _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+        class SmallRect(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_short) for name in ("Left", "Top", "Right", "Bottom")]
+
+        class ScreenBufferInfo(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", Coord),
+                ("dwCursorPosition", Coord),
+                ("wAttributes", ctypes.c_ushort),
+                ("srWindow", SmallRect),
+                ("dwMaximumWindowSize", Coord),
+            ]
 
         kernel32 = ctypes.windll.kernel32
-        kernel32.GetStdHandle.restype = ctypes.wintypes.HANDLE
-        kernel32.GetStdHandle.argtypes = [ctypes.wintypes.DWORD]
-        kernel32.GetConsoleMode.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(ctypes.wintypes.DWORD)]
-        kernel32.SetConsoleMode.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD]
+        handle_t, dword_t = ctypes.c_void_p, ctypes.c_ulong
+        pointer = ctypes.POINTER
+        kernel32.GetStdHandle.restype = handle_t
+        kernel32.GetStdHandle.argtypes = [dword_t]
+        kernel32.GetConsoleMode.argtypes = [handle_t, pointer(dword_t)]
+        kernel32.SetConsoleMode.argtypes = [handle_t, dword_t]
+        kernel32.GetConsoleScreenBufferInfo.argtypes = [handle_t, pointer(ScreenBufferInfo)]
+        kernel32.SetConsoleCursorPosition.argtypes = [handle_t, Coord]
+        kernel32.FillConsoleOutputCharacterW.argtypes = [handle_t, ctypes.c_wchar, dword_t, Coord, pointer(dword_t)]
+        kernel32.FillConsoleOutputAttribute.argtypes = [handle_t, ctypes.c_ushort, dword_t, Coord, pointer(dword_t)]
+
+        def state(handle, info):
+            if not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+                return None
+            return info.dwCursorPosition.X, info.dwCursorPosition.Y, info.wAttributes, info.dwSize.X
+
         handle = kernel32.GetStdHandle(-11)
-        mode = ctypes.wintypes.DWORD()
+        mode = dword_t()
         if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            return True
-        if mode.value & 0x0004:
-            return True
-        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+            return False, "output is not a Windows console"
+        if not mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+            if not kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+                return False, "the console refused colour mode"
+        info = ScreenBufferInfo()
+        before = state(handle, info)
+        if before is None:
+            return False, "the console state is unreadable"
+        column, row, attributes, width = before
+        if width - column < PROBE_WIDTH:
+            return False, "no room to check colour support"
+        sys.stdout.write("\x1b[1C")
+        sys.stdout.flush()
+        after = state(handle, info)
+        works = after is not None and after[:2] == (column + 1, row)
+        origin = Coord(column, row)
+        if not works:
+            written = dword_t()
+            kernel32.FillConsoleOutputCharacterW(handle, " ", PROBE_WIDTH, origin, ctypes.byref(written))
+            kernel32.FillConsoleOutputAttribute(handle, attributes, PROBE_WIDTH, origin, ctypes.byref(written))
+        kernel32.SetConsoleCursorPosition(handle, origin)
+        return (True, "") if works else (False, "the console ignores colour codes")
     except Exception:
-        return False
+        return False, "the Windows console check failed"
 
 
 def main(argv=None):
     args = parse_args(argv)
-    use_color = (
-        not args.no_color
-        and "NO_COLOR" not in os.environ
-        and sys.stdout.isatty()
-        and enable_windows_ansi()
-    )
+    want_color = not args.no_color and "NO_COLOR" not in os.environ and sys.stdout.isatty()
+    colour_ok, colour_reason = console_colour_support() if want_color else (False, "")
+    use_color = want_color and colour_ok
+    if args.debug:
+        reason = colour_reason or "not a terminal, or disabled by an option"
+        print(f"colour: {'on' if use_color else 'off (' + reason + ')'}", file=sys.stderr)
     encoding = (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "")
     use_ascii = args.ascii or "utf" not in encoding
     game = run(args.file)
