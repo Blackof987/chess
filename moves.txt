@@ -1,3 +1,4 @@
+
 # Chess game - shared over git. One move per line, oldest first.
 # Lines starting with # and blank lines are ignored.
 #
@@ -27,3 +28,4 @@ PH2-PH3
 BG4-BE6
 PE2-PE3
 NB8-NC6
+BF1-BB5
