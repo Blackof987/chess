@@ -575,16 +575,126 @@ def console_colour_support():
         return False, "the Windows console check failed"
 
 
+def console_font_supports_pieces():
+    """Windows only: reports whether the console font has every chess glyph this app draws."""
+    if os.name != "nt":
+        return True, ""
+    try:
+        import ctypes
+
+        class Coord(ctypes.Structure):
+            _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+        class ConsoleFontInfoEx(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_ulong),
+                ("nFont", ctypes.c_ulong),
+                ("dwFontSize", Coord),
+                ("FontFamily", ctypes.c_uint),
+                ("Index", ctypes.c_uint),
+                ("FaceName", ctypes.c_wchar * 32),
+            ]
+
+        class LogFontW(ctypes.Structure):
+            _fields_ = [
+                ("lfHeight", ctypes.c_long),
+                ("lfWidth", ctypes.c_long),
+                ("lfEscapement", ctypes.c_long),
+                ("lfOrientation", ctypes.c_long),
+                ("lfWeight", ctypes.c_long),
+                ("lfItalic", ctypes.c_ubyte),
+                ("lfUnderline", ctypes.c_ubyte),
+                ("lfStrikeOut", ctypes.c_ubyte),
+                ("lfCharSet", ctypes.c_ubyte),
+                ("lfOutPrecision", ctypes.c_ubyte),
+                ("lfClipPrecision", ctypes.c_ubyte),
+                ("lfQuality", ctypes.c_ubyte),
+                ("lfPitchAndFamily", ctypes.c_ubyte),
+                ("lfFaceName", ctypes.c_wchar * 32),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        gdi32 = ctypes.windll.gdi32
+        handle_t, dword_t = ctypes.c_void_p, ctypes.c_ulong
+        pointer = ctypes.POINTER
+        kernel32.GetStdHandle.restype = handle_t
+        kernel32.GetStdHandle.argtypes = [dword_t]
+        kernel32.GetCurrentConsoleFontEx.restype = dword_t
+        kernel32.GetCurrentConsoleFontEx.argtypes = [handle_t, ctypes.c_int, pointer(ConsoleFontInfoEx)]
+        gdi32.GetDC.restype = handle_t
+        gdi32.GetDC.argtypes = [handle_t]
+        gdi32.CreateFontIndirectW.restype = handle_t
+        gdi32.CreateFontIndirectW.argtypes = [pointer(LogFontW)]
+        gdi32.SelectObject.restype = handle_t
+        gdi32.SelectObject.argtypes = [handle_t, handle_t]
+        gdi32.GetGlyphIndicesW.restype = dword_t
+        gdi32.GetGlyphIndicesW.argtypes = [handle_t, ctypes.c_wchar_p, ctypes.c_int, pointer(ctypes.c_ushort), ctypes.c_uint]
+        gdi32.DeleteObject.argtypes = [handle_t]
+        gdi32.DeleteDC.argtypes = [handle_t]
+
+        handle = kernel32.GetStdHandle(-11)
+        info = ConsoleFontInfoEx()
+        info.cbSize = ctypes.sizeof(ConsoleFontInfoEx)
+        if not kernel32.GetCurrentConsoleFontEx(handle, 0, ctypes.byref(info)):
+            return False, ""
+        raw_face = ctypes.string_at(ctypes.addressof(info) + ConsoleFontInfoEx.FaceName.offset, 64)
+        face = raw_face.decode("utf-16-le", "replace").split("\x00")[0].strip()
+        if not face:
+            return False, face
+        logfont = LogFontW()
+        logfont.lfHeight = -abs(info.dwFontSize.Y) or -16
+        logfont.lfCharSet = 1
+        ctypes.memmove(
+            ctypes.addressof(logfont) + LogFontW.lfFaceName.offset,
+            face.encode("utf-16-le"),
+            min(len(face), 31) * 2,
+        )
+        dc = gdi32.GetDC(None)
+        if not dc:
+            return False, face
+        font = gdi32.CreateFontIndirectW(ctypes.byref(logfont))
+        if not font:
+            gdi32.DeleteDC(dc)
+            return False, face
+        try:
+            gdi32.SelectObject(dc, font)
+            index = ctypes.c_ushort()
+            for code in range(0x2654, 0x2660):
+                if gdi32.GetGlyphIndicesW(dc, chr(code), 1, ctypes.byref(index), 0) == 0 or index.value == 0xFFFF:
+                    return False, face
+            return True, face
+        finally:
+            gdi32.DeleteObject(font)
+            gdi32.DeleteDC(dc)
+    except Exception:
+        return False, ""
+
+
 def main(argv=None):
     args = parse_args(argv)
     want_color = not args.no_color and "NO_COLOR" not in os.environ and sys.stdout.isatty()
     colour_ok, colour_reason = console_colour_support() if want_color else (False, "")
     use_color = want_color and colour_ok
+    encoding = (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "")
+    use_ascii = args.ascii or "utf" not in encoding
+    face = ""
+    if not use_ascii and os.name == "nt" and sys.stdout.isatty():
+        supports, face = console_font_supports_pieces()
+        use_ascii = not supports
     if args.debug:
         reason = colour_reason or "not a terminal, or disabled by an option"
         print(f"colour: {'on' if use_color else 'off (' + reason + ')'}", file=sys.stderr)
-    encoding = (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "")
-    use_ascii = args.ascii or "utf" not in encoding
+        if args.ascii:
+            pieces = "letters (--ascii)"
+        elif "utf" not in encoding:
+            pieces = "letters (the output stream is not UTF-8)"
+        elif use_ascii:
+            pieces = f"letters (the console font '{face or '?'}' has no chess glyphs)"
+        elif face:
+            pieces = f"symbols (font: {face})"
+        else:
+            pieces = "symbols"
+        print(f"pieces: {pieces}", file=sys.stderr)
     game = run(args.file)
     print(f"Chess - {args.file}")
     print()
