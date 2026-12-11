@@ -4,6 +4,8 @@
 Usage: ./chess.py [--file PATH] [--ascii] [--no-color]
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re
@@ -500,9 +502,37 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def enable_windows_ansi():
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.restype = ctypes.wintypes.HANDLE
+        kernel32.GetStdHandle.argtypes = [ctypes.wintypes.DWORD]
+        kernel32.GetConsoleMode.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(ctypes.wintypes.DWORD)]
+        kernel32.SetConsoleMode.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD]
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.wintypes.DWORD()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return True
+        if mode.value & 0x0004:
+            return True
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+    except Exception:
+        return False
+
+
 def main(argv=None):
     args = parse_args(argv)
-    use_color = not args.no_color and "NO_COLOR" not in os.environ and sys.stdout.isatty()
+    use_color = (
+        not args.no_color
+        and "NO_COLOR" not in os.environ
+        and sys.stdout.isatty()
+        and enable_windows_ansi()
+    )
     encoding = (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "")
     use_ascii = args.ascii or "utf" not in encoding
     game = run(args.file)
